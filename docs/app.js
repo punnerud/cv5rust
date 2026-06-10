@@ -1,6 +1,6 @@
 import init, {
   grayscale, invert, sepia, adjust, blur, sharpen, edges, pixelate,
-  inpaint, erase_object, remove_background, detect_faces,
+  inpaint, erase_object, remove_background,
 } from "./pkg/cv5rust.js";
 
 const MAX_DIM = 1600;
@@ -295,6 +295,95 @@ window.addEventListener("paste", (e) => {
   }
 });
 
+// ---------- live detection while the webcam runs ----------
+
+const liveBusy = { face: false, pose: false };
+const live = { faces: null, persons: null, faceScale: 1, poseScale: 1, ms: {} };
+
+function grabFrame(maxW) {
+  const s = Math.min(1, maxW / video.videoWidth);
+  const w = Math.round(video.videoWidth * s);
+  const h = Math.round(video.videoHeight * s);
+  const sc = (state.scratch ??= document.createElement("canvas"));
+  sc.width = w;
+  sc.height = h;
+  const g = sc.getContext("2d", { willReadFrequently: true });
+  if ($("cam-mirror").checked) {
+    g.save();
+    g.translate(w, 0);
+    g.scale(-1, 1);
+    g.drawImage(video, 0, 0, w, h);
+    g.restore();
+  } else {
+    g.drawImage(video, 0, 0, w, h);
+  }
+  return { buf: g.getImageData(0, 0, w, h).data.buffer, w, h };
+}
+
+function renderLiveOverlay() {
+  octx.clearRect(0, 0, overlay.width, overlay.height);
+  if (live.faces) paintFaces(live.faces, live.faceScale);
+  if (live.persons) paintSkeleton(live.persons, live.poseScale);
+}
+
+function updateCamStats() {
+  const parts = [];
+  if (live.ms.fps) parts.push(`filter ${live.ms.fps} fps`);
+  if ($("live-faces").checked && live.ms.face) parts.push(`face ${live.ms.face.toFixed(0)} ms`);
+  if ($("live-pose").checked && live.ms.pose) parts.push(`pose ${live.ms.pose.toFixed(0)} ms`);
+  $("cam-fps").textContent = parts.length ? parts.join(" · ") + " — Rust/WASM in a worker" : "";
+}
+
+function scheduleLiveDetections() {
+  if (!state.stream || !state.ready) return;
+  if ($("live-faces").checked && !liveBusy.face) {
+    liveBusy.face = true;
+    const f = grabFrame(420);
+    detectInWorker("detect-face", f.buf, f.w, f.h)
+      .then((r) => {
+        live.faces = r.boxes;
+        live.faceScale = canvas.width / r.w;
+        live.ms.face = r.ms;
+        if (state.stream) renderLiveOverlay();
+        updateCamStats();
+      })
+      .catch((e) => {
+        console.error(e);
+        $("live-faces").checked = false;
+        setStatus(`Live face detection failed: ${e.message ?? e}`);
+      })
+      .finally(() => (liveBusy.face = false));
+  }
+  if ($("live-pose").checked && !liveBusy.pose) {
+    liveBusy.pose = true;
+    const f = grabFrame(640);
+    detectInWorker("detect-pose", f.buf, f.w, f.h)
+      .then((r) => {
+        live.persons = r.persons;
+        live.poseScale = canvas.width / r.w;
+        live.ms.pose = r.ms;
+        if (state.stream) renderLiveOverlay();
+        updateCamStats();
+      })
+      .catch((e) => {
+        console.error(e);
+        $("live-pose").checked = false;
+        setStatus(`Live pose detection failed: ${e.message ?? e}`);
+      })
+      .finally(() => (liveBusy.pose = false));
+  }
+}
+
+for (const [toggle, key] of [["live-faces", "faces"], ["live-pose", "persons"]]) {
+  $(toggle).addEventListener("change", (e) => {
+    if (!e.target.checked) {
+      live[key] = null;
+      if (state.stream) renderLiveOverlay();
+      updateCamStats();
+    }
+  });
+}
+
 // ---------- webcam ----------
 
 const liveFilters = {
@@ -344,10 +433,12 @@ $("btn-webcam").addEventListener("click", async () => {
       const img = getPixels();
       putPixels(f(new Uint8Array(img.data.buffer.slice(0)), canvas.width, canvas.height));
     }
+    scheduleLiveDetections();
     frames++;
     const dt = performance.now() - t0;
     if (dt > 1000) {
-      $("cam-fps").textContent = f ? `${((frames * 1000) / dt).toFixed(0)} fps through WASM` : "";
+      live.ms.fps = f ? ((frames * 1000) / dt).toFixed(0) : null;
+      updateCamStats();
       frames = 0;
       t0 = performance.now();
     }
@@ -385,6 +476,10 @@ function stopWebcam() {
   video.srcObject = null;
   $("panel-webcam").hidden = true;
   $("cam-fps").textContent = "";
+  live.faces = null;
+  live.persons = null;
+  live.ms = {};
+  octx.clearRect(0, 0, overlay.width, overlay.height);
 }
 
 // ---------- editing actions ----------
@@ -412,27 +507,59 @@ $("btn-removebg").addEventListener("click", () => {
   );
 });
 
-$("btn-faces").addEventListener("click", () => {
+$("btn-faces").addEventListener("click", async () => {
   if (!state.hasImage || !state.ready) return;
-  run("Face detection", () => {
+  const btn = $("btn-faces");
+  btn.disabled = true;
+  setStatus("Detecting faces…", true);
+  try {
     const img = getPixels();
-    const boxes = detect_faces(new Uint8Array(img.data.buffer.slice(0)), canvas.width, canvas.height);
+    const r = await detectInWorker("detect-face", img.data.buffer, canvas.width, canvas.height);
     octx.clearRect(0, 0, overlay.width, overlay.height);
-    octx.strokeStyle = "#22d3ee";
-    octx.lineWidth = Math.max(2, canvas.width / 400);
-    octx.font = `${Math.max(13, canvas.width / 50)}px sans-serif`;
-    octx.fillStyle = "#22d3ee";
-    const n = boxes.length / 4;
-    for (let i = 0; i < n; i++) {
-      const [x, y, w, h] = boxes.slice(i * 4, i * 4 + 4);
-      octx.strokeRect(x, y, w, h);
-      octx.fillText(`face ${i + 1}`, x, Math.max(14, y - 6));
-    }
-    setTimeout(() => setStatus(`Face detection · ${n} face${n === 1 ? "" : "s"} found`), 30);
-  });
+    paintFaces(r.boxes, 1);
+    const n = r.boxes.length / 4;
+    setStatus(`Face detection · ${n} face${n === 1 ? "" : "s"} · ${r.ms.toFixed(0)} ms in Rust/WASM`);
+  } catch (e) {
+    console.error(e);
+    setStatus(`Face detection failed: ${e.message ?? e}`);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
-// ---------- pose detection (lazy-loaded WASM module + model) ----------
+// ---------- detection worker (face + pose off the main thread) ----------
+
+let worker = null;
+let workerSeq = 0;
+const workerPending = new Map();
+
+function getWorker() {
+  if (!worker) {
+    worker = new Worker("worker.js", { type: "module" });
+    worker.onmessage = (e) => {
+      const msg = e.data;
+      if (msg.type === "progress") {
+        setStatus(msg.text, true);
+        return;
+      }
+      const p = workerPending.get(msg.seq);
+      if (!p) return;
+      workerPending.delete(msg.seq);
+      if (msg.type === "error") p.reject(new Error(msg.error));
+      else p.resolve(msg);
+    };
+    worker.onerror = (e) => setStatus(`Worker error: ${e.message}`);
+  }
+  return worker;
+}
+
+function detectInWorker(type, buf, w, h) {
+  return new Promise((resolve, reject) => {
+    const seq = ++workerSeq;
+    workerPending.set(seq, { resolve, reject });
+    getWorker().postMessage({ type, seq, buf, w, h }, [buf]);
+  });
+}
 
 const POSE_STRIDE = 5 + 17 * 3;
 // COCO keypoint skeleton: [from, to, colour]
@@ -443,54 +570,34 @@ const SKELETON = [
   [0, 5, "#e879f9"], [0, 6, "#e879f9"],                                           // head
 ];
 
-let poseModule = null;
-
-async function ensurePoseModule() {
-  if (poseModule) return poseModule;
-  setStatus("Downloading pose module (~14 MB)…", true);
-  const mod = await import("./pkg-pose/cv5rust_pose.js");
-  await mod.default();
-  setStatus("Downloading pose model…", true);
-  const resp = await fetch("models/yolov8n-pose.onnx");
-  if (!resp.ok) throw new Error(`model fetch failed: HTTP ${resp.status}`);
-  const total = +resp.headers.get("Content-Length") || 0;
-  const reader = resp.body.getReader();
-  const chunks = [];
-  let got = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    got += value.length;
-    const mb = (got / 1048576).toFixed(1);
-    setStatus(`Downloading pose model… ${mb}${total ? ` / ${(total / 1048576).toFixed(1)}` : ""} MB`, true);
+// Paint helpers (no clearing — callers compose face + pose overlays).
+function paintFaces(boxes, scale) {
+  octx.strokeStyle = "#22d3ee";
+  octx.lineWidth = Math.max(2, canvas.width / 400);
+  octx.font = `${Math.max(13, canvas.width / 50)}px sans-serif`;
+  octx.fillStyle = "#22d3ee";
+  for (let i = 0; i < boxes.length; i += 4) {
+    const [x, y, w, h] = [boxes[i] * scale, boxes[i + 1] * scale, boxes[i + 2] * scale, boxes[i + 3] * scale];
+    octx.strokeRect(x, y, w, h);
+    octx.fillText(`face ${i / 4 + 1}`, x, Math.max(14, y - 6));
   }
-  const bytes = new Uint8Array(got);
-  let off = 0;
-  for (const c of chunks) {
-    bytes.set(c, off);
-    off += c.length;
-  }
-  setStatus("Preparing pose model…", true);
-  await new Promise((r) => setTimeout(r, 30)); // let the status paint
-  mod.init_pose(bytes);
-  poseModule = mod;
-  return mod;
 }
 
-function drawSkeleton(persons) {
-  octx.clearRect(0, 0, overlay.width, overlay.height);
+function paintSkeleton(persons, scale) {
   const lw = Math.max(2, canvas.width / 350);
   const r = Math.max(3, canvas.width / 250);
   for (let p = 0; p < persons.length; p += POSE_STRIDE) {
     const kpt = (k) => ({
-      x: persons[p + 5 + k * 3],
-      y: persons[p + 5 + k * 3 + 1],
+      x: persons[p + 5 + k * 3] * scale,
+      y: persons[p + 5 + k * 3 + 1] * scale,
       c: persons[p + 5 + k * 3 + 2],
     });
     octx.strokeStyle = "rgba(255,255,255,0.35)";
     octx.lineWidth = lw / 2;
-    octx.strokeRect(persons[p + 1], persons[p + 2], persons[p + 3], persons[p + 4]);
+    octx.strokeRect(
+      persons[p + 1] * scale, persons[p + 2] * scale,
+      persons[p + 3] * scale, persons[p + 4] * scale
+    );
     octx.lineWidth = lw;
     for (const [a, b, colour] of SKELETON) {
       const ka = kpt(a);
@@ -520,19 +627,14 @@ $("btn-pose").addEventListener("click", async () => {
   }
   const btn = $("btn-pose");
   btn.disabled = true;
+  setStatus("Running pose detection…", true);
   try {
-    const mod = await ensurePoseModule();
-    setStatus("Running pose detection…", true);
-    await new Promise((r) => setTimeout(r, 30));
-    const t0 = performance.now();
     const img = getPixels();
-    const persons = mod.detect_pose(
-      new Uint8Array(img.data.buffer.slice(0)), canvas.width, canvas.height
-    );
-    drawSkeleton(persons);
-    const n = persons.length / POSE_STRIDE;
-    const ms = (performance.now() - t0).toFixed(0);
-    setStatus(`Pose detection · ${n} person${n === 1 ? "" : "s"} · ${ms} ms in Rust/WASM`);
+    const r = await detectInWorker("detect-pose", img.data.buffer, canvas.width, canvas.height);
+    octx.clearRect(0, 0, overlay.width, overlay.height);
+    paintSkeleton(r.persons, 1);
+    const n = r.persons.length / POSE_STRIDE;
+    setStatus(`Pose detection · ${n} person${n === 1 ? "" : "s"} · ${r.ms.toFixed(0)} ms in Rust/WASM`);
   } catch (e) {
     console.error(e);
     setStatus(`Pose detection failed: ${e.message ?? e}`);

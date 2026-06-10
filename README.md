@@ -9,6 +9,7 @@ All processing happens locally in your browser. No uploads, no servers, no track
 ## Features
 
 - **Load images any way you like** — drag & drop, paste from clipboard, file picker, or webcam (with live WASM filters and frame capture)
+- **Live face & pose detection on the webcam** — toggle on/off per detector; inference runs in a Web Worker so the preview never stutters
 - **Magic eraser** — click an object to remove it (colour flood-select + multi-scale diffusion inpainting)
 - **Inpaint brush** — paint over anything you want gone, then fill it in
 - **Background removal** — k-means colour model of the border + flood fill + feathered alpha; download the result as transparent PNG
@@ -32,6 +33,7 @@ onto a `<canvas>`.
 | `src/bgremove.rs` | Border k-means + flood fill + feathered alpha matte |
 | `src/face.rs` | SeetaFace frontal-face cascade (model embedded in the binary) |
 | `crates/pose/` | Separate lazy-loaded WASM module: YOLOv8n-pose on tract (letterbox + inference + NMS) |
+| `docs/worker.js` | Web Worker hosting the detection WASM so face/pose never block the UI thread |
 
 ## Build locally
 
@@ -49,7 +51,7 @@ The pose model was exported with `yolo export model=yolov8n-pose.pt format=onnx 
 ## Roadmap
 
 - Smarter background matting for busy backgrounds
-- Move heavy ops into a Web Worker
+- Move the editing ops (inpaint, background removal) into the worker too
 
 ## License
 

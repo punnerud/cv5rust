@@ -39,6 +39,9 @@
           <button id="btn-stop-cam">✖ Stop</button>
         </div>
         <label class="check"><input type="checkbox" id="cam-mirror" checked> Mirror preview</label>
+        <label class="check"><input type="checkbox" id="live-faces"> 🙂 Live face detection</label>
+        <label class="check"><input type="checkbox" id="live-pose"> 🕺 Live pose detection</label>
+        <p class="hint">Detection runs in a background thread (Web Worker), so the preview stays smooth. Pose downloads ~28 MB on first use.</p>
         <label>Live filter (runs in WASM per frame)
           <select id="live-filter">
             <option value="none">None</option>
