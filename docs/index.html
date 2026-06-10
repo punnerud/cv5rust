@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>cv5rust — Computer vision in your browser (Rust → WASM)</title>
+  <meta name="description" content="In-browser computer vision toolbox written in Rust and compiled to WebAssembly: inpainting, background removal, face detection, filters. Drag & drop, webcam or file upload — nothing leaves your device.">
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='80' font-size='80'>🦀</text></svg>">
+</head>
+<body>
+  <header>
+    <div class="title">
+      <h1>🦀 cv5rust</h1>
+      <p>Computer vision in your browser — written in Rust, compiled to WebAssembly. All processing happens locally; nothing is uploaded.</p>
+    </div>
+    <a class="gh-link" href="https://github.com/punnerud/cv5rust" target="_blank" rel="noopener">View source on GitHub</a>
+  </header>
+
+  <div id="drop-hint">Drop image to load</div>
+
+  <main>
+    <aside id="tools">
+      <section class="panel">
+        <h2>Load image</h2>
+        <div class="btn-row">
+          <button id="btn-file" class="primary">📁 Choose file</button>
+          <button id="btn-webcam">📷 Webcam</button>
+          <button id="btn-sample">🎨 Sample</button>
+        </div>
+        <p class="hint">…or drag &amp; drop / paste an image anywhere on the page.</p>
+        <input type="file" id="file-input" accept="image/*" hidden>
+      </section>
+
+      <section class="panel" id="panel-webcam" hidden>
+        <h2>Webcam</h2>
+        <div class="btn-row">
+          <button id="btn-capture" class="primary">📸 Capture</button>
+          <button id="btn-stop-cam">✖ Stop</button>
+        </div>
+        <label>Live filter (runs in WASM per frame)
+          <select id="live-filter">
+            <option value="none">None</option>
+            <option value="grayscale">Grayscale</option>
+            <option value="edges">Edge detection</option>
+            <option value="invert">Invert</option>
+            <option value="sepia">Sepia</option>
+            <option value="pixelate">Pixelate</option>
+          </select>
+        </label>
+        <p class="hint" id="cam-fps"></p>
+      </section>
+
+      <section class="panel">
+        <h2>Tool</h2>
+        <div class="mode-row">
+          <button class="mode-btn active" data-mode="none">🖱 View</button>
+          <button class="mode-btn" data-mode="erase">✨ Magic eraser</button>
+          <button class="mode-btn" data-mode="brush">🖌 Inpaint brush</button>
+        </div>
+        <div id="opts-erase" class="mode-opts" hidden>
+          <p class="hint">Click an object to remove it. The region is flood-selected by colour and filled with multi-scale inpainting.</p>
+          <label>Tolerance <span id="erase-tol-v">28</span>
+            <input type="range" id="erase-tol" min="5" max="90" value="28">
+          </label>
+        </div>
+        <div id="opts-brush" class="mode-opts" hidden>
+          <p class="hint">Paint over what you want gone, then apply.</p>
+          <label>Brush size <span id="brush-size-v">24</span> px
+            <input type="range" id="brush-size" min="4" max="80" value="24">
+          </label>
+          <div class="btn-row">
+            <button id="btn-inpaint" class="primary">Apply inpaint</button>
+            <button id="btn-clear-mask">Clear</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Background removal</h2>
+        <label>Tolerance <span id="bg-tol-v">30</span>
+          <input type="range" id="bg-tol" min="5" max="90" value="30">
+        </label>
+        <label>Edge feather <span id="bg-feather-v">2</span> px
+          <input type="range" id="bg-feather" min="1" max="10" value="2">
+        </label>
+        <button id="btn-removebg" class="primary wide">Remove background</button>
+        <p class="hint">Works best on fairly uniform backgrounds. Result is transparent — download as PNG.</p>
+      </section>
+
+      <section class="panel">
+        <h2>Detection</h2>
+        <button id="btn-faces" class="primary wide">🙂 Detect faces</button>
+        <p class="hint">SeetaFace cascade running entirely in WASM. Pose detection is on the roadmap.</p>
+      </section>
+
+      <section class="panel">
+        <h2>Filters</h2>
+        <div class="filter-grid">
+          <button data-filter="grayscale">Grayscale</button>
+          <button data-filter="sepia">Sepia</button>
+          <button data-filter="invert">Invert</button>
+          <button data-filter="edges">Edges</button>
+          <button data-filter="sharpen">Sharpen</button>
+          <button data-filter="blur">Blur</button>
+          <button data-filter="pixelate">Pixelate</button>
+        </div>
+        <label>Blur radius <span id="blur-r-v">4</span>
+          <input type="range" id="blur-r" min="1" max="20" value="4">
+        </label>
+        <label>Pixel size <span id="pix-v">12</span>
+          <input type="range" id="pix" min="3" max="40" value="12">
+        </label>
+      </section>
+
+      <section class="panel">
+        <h2>Adjust</h2>
+        <label>Brightness <span id="adj-b-v">0</span>
+          <input type="range" id="adj-b" min="-100" max="100" value="0">
+        </label>
+        <label>Contrast <span id="adj-c-v">0</span>
+          <input type="range" id="adj-c" min="-100" max="100" value="0">
+        </label>
+        <label>Saturation <span id="adj-s-v">0</span>
+          <input type="range" id="adj-s" min="-100" max="100" value="0">
+        </label>
+        <div class="btn-row">
+          <button id="btn-adjust" class="primary">Apply</button>
+          <button id="btn-adjust-reset">Reset sliders</button>
+        </div>
+      </section>
+    </aside>
+
+    <section id="stage">
+      <div id="actions">
+        <button id="btn-undo" title="Undo (Ctrl+Z)">↩ Undo</button>
+        <button id="btn-reset">⟲ Original</button>
+        <button id="btn-download" class="primary">⬇ Download PNG</button>
+        <span id="status">Loading WASM…</span>
+      </div>
+      <div id="canvas-wrap">
+        <video id="video" autoplay playsinline hidden></video>
+        <div id="canvas-stack" hidden>
+          <canvas id="canvas"></canvas>
+          <canvas id="overlay"></canvas>
+        </div>
+        <div id="placeholder">
+          <p>🖼️</p>
+          <p>Drop an image here, choose a file, or start the webcam.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>Built with <a href="https://www.rust-lang.org/" target="_blank" rel="noopener">Rust</a> + <a href="https://rustwasm.github.io/wasm-bindgen/" target="_blank" rel="noopener">wasm-bindgen</a>. Face detection: <a href="https://github.com/atomashpolskiy/rustface" target="_blank" rel="noopener">rustface</a> (SeetaFace). MIT licensed.</p>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
