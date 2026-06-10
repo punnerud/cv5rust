@@ -108,12 +108,24 @@ function loadImageSource(source, w, h) {
 }
 
 function loadFile(file) {
-  if (!file || !file.type.startsWith("image/")) return;
+  if (!file) {
+    setStatus("No file received — try a JPEG or PNG");
+    return;
+  }
+  if (!file.type.startsWith("image/")) {
+    setStatus(`"${file.name}" is not an image file`);
+    return;
+  }
+  setStatus(`Loading ${file.name}…`, true);
   const url = URL.createObjectURL(file);
   const img = new Image();
   img.onload = () => {
     loadImageSource(img, img.naturalWidth, img.naturalHeight);
     URL.revokeObjectURL(url);
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    setStatus(`Could not decode "${file.name}" — your browser may not support this format (e.g. HEIC). Try JPEG or PNG.`);
   };
   img.src = url;
 }
@@ -226,7 +238,13 @@ document.querySelectorAll(".mode-btn").forEach((btn) => {
 // ---------- buttons: load ----------
 
 $("btn-file").addEventListener("click", () => $("file-input").click());
-$("file-input").addEventListener("change", (e) => loadFile(e.target.files[0]));
+$("btn-ph-file").addEventListener("click", () => $("file-input").click());
+$("btn-ph-cam").addEventListener("click", () => $("btn-webcam").click());
+$("btn-ph-sample").addEventListener("click", () => $("btn-sample").click());
+$("file-input").addEventListener("change", (e) => {
+  loadFile(e.target.files[0]);
+  e.target.value = ""; // allow re-selecting the same file later
+});
 
 $("btn-sample").addEventListener("click", () => {
   const c = document.createElement("canvas");
@@ -312,7 +330,15 @@ $("btn-webcam").addEventListener("click", async () => {
   let t0 = performance.now();
   const loop = () => {
     if (!state.stream) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    if ($("cam-mirror").checked) {
+      ctx.save();
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    } else {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    }
     const f = liveFilters[$("live-filter").value];
     if (f && state.ready) {
       const img = getPixels();
@@ -404,6 +430,115 @@ $("btn-faces").addEventListener("click", () => {
     }
     setTimeout(() => setStatus(`Face detection · ${n} face${n === 1 ? "" : "s"} found`), 30);
   });
+});
+
+// ---------- pose detection (lazy-loaded WASM module + model) ----------
+
+const POSE_STRIDE = 5 + 17 * 3;
+// COCO keypoint skeleton: [from, to, colour]
+const SKELETON = [
+  [5, 7, "#22d3ee"], [7, 9, "#22d3ee"], [6, 8, "#22d3ee"], [8, 10, "#22d3ee"],   // arms
+  [11, 13, "#fb923c"], [13, 15, "#fb923c"], [12, 14, "#fb923c"], [14, 16, "#fb923c"], // legs
+  [5, 6, "#4ade80"], [5, 11, "#4ade80"], [6, 12, "#4ade80"], [11, 12, "#4ade80"], // torso
+  [0, 5, "#e879f9"], [0, 6, "#e879f9"],                                           // head
+];
+
+let poseModule = null;
+
+async function ensurePoseModule() {
+  if (poseModule) return poseModule;
+  setStatus("Downloading pose module (~14 MB)…", true);
+  const mod = await import("./pkg-pose/cv5rust_pose.js");
+  await mod.default();
+  setStatus("Downloading pose model…", true);
+  const resp = await fetch("models/yolov8n-pose.onnx");
+  if (!resp.ok) throw new Error(`model fetch failed: HTTP ${resp.status}`);
+  const total = +resp.headers.get("Content-Length") || 0;
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    const mb = (got / 1048576).toFixed(1);
+    setStatus(`Downloading pose model… ${mb}${total ? ` / ${(total / 1048576).toFixed(1)}` : ""} MB`, true);
+  }
+  const bytes = new Uint8Array(got);
+  let off = 0;
+  for (const c of chunks) {
+    bytes.set(c, off);
+    off += c.length;
+  }
+  setStatus("Preparing pose model…", true);
+  await new Promise((r) => setTimeout(r, 30)); // let the status paint
+  mod.init_pose(bytes);
+  poseModule = mod;
+  return mod;
+}
+
+function drawSkeleton(persons) {
+  octx.clearRect(0, 0, overlay.width, overlay.height);
+  const lw = Math.max(2, canvas.width / 350);
+  const r = Math.max(3, canvas.width / 250);
+  for (let p = 0; p < persons.length; p += POSE_STRIDE) {
+    const kpt = (k) => ({
+      x: persons[p + 5 + k * 3],
+      y: persons[p + 5 + k * 3 + 1],
+      c: persons[p + 5 + k * 3 + 2],
+    });
+    octx.strokeStyle = "rgba(255,255,255,0.35)";
+    octx.lineWidth = lw / 2;
+    octx.strokeRect(persons[p + 1], persons[p + 2], persons[p + 3], persons[p + 4]);
+    octx.lineWidth = lw;
+    for (const [a, b, colour] of SKELETON) {
+      const ka = kpt(a);
+      const kb = kpt(b);
+      if (ka.c < 0.3 || kb.c < 0.3) continue;
+      octx.strokeStyle = colour;
+      octx.beginPath();
+      octx.moveTo(ka.x, ka.y);
+      octx.lineTo(kb.x, kb.y);
+      octx.stroke();
+    }
+    octx.fillStyle = "#fff";
+    for (let k = 0; k < 17; k++) {
+      const kp = kpt(k);
+      if (kp.c < 0.3) continue;
+      octx.beginPath();
+      octx.arc(kp.x, kp.y, r, 0, 7);
+      octx.fill();
+    }
+  }
+}
+
+$("btn-pose").addEventListener("click", async () => {
+  if (!state.hasImage || !state.ready) {
+    setStatus("Load an image first");
+    return;
+  }
+  const btn = $("btn-pose");
+  btn.disabled = true;
+  try {
+    const mod = await ensurePoseModule();
+    setStatus("Running pose detection…", true);
+    await new Promise((r) => setTimeout(r, 30));
+    const t0 = performance.now();
+    const img = getPixels();
+    const persons = mod.detect_pose(
+      new Uint8Array(img.data.buffer.slice(0)), canvas.width, canvas.height
+    );
+    drawSkeleton(persons);
+    const n = persons.length / POSE_STRIDE;
+    const ms = (performance.now() - t0).toFixed(0);
+    setStatus(`Pose detection · ${n} person${n === 1 ? "" : "s"} · ${ms} ms in Rust/WASM`);
+  } catch (e) {
+    console.error(e);
+    setStatus(`Pose detection failed: ${e.message ?? e}`);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 // filters

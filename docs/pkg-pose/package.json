@@ -1,0 +1,21 @@
+{
+  "name": "cv5rust-pose",
+  "type": "module",
+  "description": "YOLOv8 pose estimation on tract, compiled to WebAssembly (lazy-loaded module)",
+  "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/punnerud/cv5rust"
+  },
+  "files": [
+    "cv5rust_pose_bg.wasm",
+    "cv5rust_pose.js",
+    "cv5rust_pose.d.ts"
+  ],
+  "main": "cv5rust_pose.js",
+  "types": "cv5rust_pose.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

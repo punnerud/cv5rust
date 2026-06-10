@@ -38,6 +38,7 @@
           <button id="btn-capture" class="primary">📸 Capture</button>
           <button id="btn-stop-cam">✖ Stop</button>
         </div>
+        <label class="check"><input type="checkbox" id="cam-mirror" checked> Mirror preview</label>
         <label>Live filter (runs in WASM per frame)
           <select id="live-filter">
             <option value="none">None</option>
@@ -91,7 +92,9 @@
       <section class="panel">
         <h2>Detection</h2>
         <button id="btn-faces" class="primary wide">🙂 Detect faces</button>
-        <p class="hint">SeetaFace cascade running entirely in WASM. Pose detection is on the roadmap.</p>
+        <p class="hint">SeetaFace cascade running entirely in WASM.</p>
+        <button id="btn-pose" class="primary wide" style="margin-top:10px">🕺 Detect pose</button>
+        <p class="hint">YOLOv8-pose on the <a href="https://github.com/sonos/tract" target="_blank" rel="noopener">tract</a> ONNX runtime in WASM. First use downloads the module + model (~28 MB) — after that it's cached.</p>
       </section>
 
       <section class="panel">
@@ -147,6 +150,11 @@
         <div id="placeholder">
           <p>🖼️</p>
           <p>Drop an image here, choose a file, or start the webcam.</p>
+          <div class="btn-row">
+            <button id="btn-ph-file" class="primary">📁 Upload image</button>
+            <button id="btn-ph-cam">📷 Use webcam</button>
+            <button id="btn-ph-sample">🎨 Try a sample</button>
+          </div>
         </div>
       </div>
     </section>
